@@ -6,7 +6,7 @@ final class CloudObserveFirstFixture {
                 return _theme
             } else {
                 let key = _prefix + "theme"
-                return NSUbiquitousKeyValueStoreWrapper.default.getValue(key, _default_value_of_theme)
+                return NSUbiquitousKeyValueStoreWrapper.default.getValue(key, _default_value_of_theme.readingDefault(differs: shouldSetValue))
             }
         }
         set {
@@ -21,8 +21,9 @@ final class CloudObserveFirstFixture {
             } else {
                 let key = _prefix + "theme"
                 let store = NSUbiquitousKeyValueStoreWrapper.default
-                let currentValue = store.getValue(key, _theme)
-                guard shouldSetValue(newValue, currentValue) else {
+                let currentValue = store.getValue(key, _default_value_of_theme.comparisonDefault)
+                guard shouldSetValue(newValue, currentValue) ||
+                    _default_value_of_theme.requiresExplicitWrite(currentValue) else {
                     return
                 }
                 store.setValue(key, newValue)
@@ -38,8 +39,7 @@ final class CloudObserveFirstFixture {
 
     private  var _theme: String = "light"
 
-    // initial value storage, never change after initialization
-    private let _default_value_of_theme: String  = "light"
+    private let _default_value_of_theme = _DefaultsObservation<String>("light", cloud: true)
 
     var ephemeral: String {
         @storageRestrictions(initializes: _ephemeral)

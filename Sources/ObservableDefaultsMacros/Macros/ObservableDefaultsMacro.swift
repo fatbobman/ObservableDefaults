@@ -246,7 +246,6 @@ extension ObservableDefaultsMacros: MemberMacro {
                 if let prefix {
                     _prefix = prefix
                 }
-                _ignoredKeyPathsForExternalUpdates = ignoredKeyPathsForExternalUpdates
                 assert(!_prefix.contains("."), "Prefix '\\(_prefix)' should not contain '.' to avoid KVO issues!")
                 if !_isExternalNotificationDisabled {
                     observerStarter(observableKeysBlacklist: ignoredKeyPathsForExternalUpdates)

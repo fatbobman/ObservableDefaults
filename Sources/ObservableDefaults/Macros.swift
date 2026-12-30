@@ -192,6 +192,9 @@ public macro ObservableOnly() =
 /// - `limitToInstance`: Limits observations to the specific UserDefaults instance. Set to false for App Group cross-process synchronization (default: true)
 /// - `defaultIsolationIsMainActor`: Set to true when project's defaultIsolation is MainActor (default: false)
 ///
+/// External observation establishes each property's comparison value on first read.
+/// Ignored key paths still report local assignments.
+///
 /// Generated initializer (when autoInit is true):
 /// ```swift
 /// public init(
@@ -460,6 +463,9 @@ public macro CloudKey(keyValueStoreKey: String? = nil) =
 /// - **Configuration Properties**: `_prefix`, `_syncImmediately`, `_developmentMode`
 /// - **Cloud Observation**: `CloudObservation` class for external change handling
 /// - **Optional Initializer**: When `autoInit: true` (default)
+///
+/// After a cloud key is removed, reads and subsequent write comparisons use
+/// the declaration default until a new value is stored.
 ///
 /// ## Synchronization Behavior
 ///

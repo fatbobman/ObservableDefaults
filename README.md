@@ -55,7 +55,7 @@ settings.launchCount += 1
 ## Documentation
 
 - Want to configure local and cloud macros, keys, storage types, or observe-first mode? Read the [Usage Guide](Docs/Usage.md).
-- Want to understand defaults, previews, CI, actor isolation, App Groups, or cloud constraints? Read [Behavior and Integration Notes](Docs/Behavior.md).
+- Want to understand default values, change notifications, previews, CI, actor isolation, App Groups, or cloud constraints? Read [Behavior and Integration Notes](Docs/Behavior.md).
 
 ## License
 

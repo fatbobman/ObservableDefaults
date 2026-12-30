@@ -32,33 +32,41 @@ final class DefaultsObserveFirstFixture {
         get {
             access(keyPath: \.persisted)
             let key = _prefix + "stored_name"
-            return UserDefaultsWrapper.getValue(key, _default_value_of_persisted, _userDefaults)
+            guard !_isExternalNotificationDisabled,
+                let property = _defaultsKeyPathMap[\.persisted],
+                !_ignoredKeyPathsForExternalUpdates.contains(\.persisted)
+            else {
+                return UserDefaultsWrapper.getValue(key, _persisted.readingDefault(differs: shouldSetValue), _userDefaults)
+            }
+            return _persisted.read({
+                UserDefaultsWrapper.getValue(key, _persisted.readingDefault(differs: shouldSetValue), _userDefaults)
+            }, recheck: { deferred in
+                if deferred {
+                    observer?.scheduleCheck(property)
+                } else {
+                    observer?.check(property)
+                }
+            }, differs: shouldSetValue)
         }
         set {
             let key = _prefix + "stored_name"
-            let currentValue = UserDefaultsWrapper.getValue(key, _persisted, _userDefaults)
-            // Only set the value if it has changed, reduce the view re-evaluation
-            guard shouldSetValue(newValue, currentValue) else {
+            let currentValue = UserDefaultsWrapper.getValue(key, _persisted.comparisonDefault, _userDefaults)
+            guard shouldSetValue(newValue, currentValue) ||
+                _persisted.requiresExplicitWrite(currentValue) else {
                 return
             }
-            if _isExternalNotificationDisabled ||
-            _ignoredKeyPathsForExternalUpdates.contains(\.persisted) ||
-            ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" {
+            if observer == nil || _defaultsKeyPathMap[\.persisted] == nil ||
+                _ignoredKeyPathsForExternalUpdates.contains(\.persisted) {
                 withMutation(keyPath: \.persisted) {
                     UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                     _persisted = newValue
                 }
             } else {
                 UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                _persisted = newValue
             }
         }
     }
 
-    private  var _persisted: String = "fat"
-
-    // initial value storage, never change after initialization
-    private let _default_value_of_persisted: String  = "fat"
+    private let _persisted = _DefaultsObservation<String>("fat")
     var derived: String = "ignore"
 
     internal let _$observationRegistrar = Observation.ObservationRegistrar()
@@ -93,7 +101,7 @@ final class DefaultsObserveFirstFixture {
     /// Note: The prefix must not contain '.' characters.
     private var _prefix: String = ""
 
-    private let _defaultsKeyPathMap: [PartialKeyPath<DefaultsObserveFirstFixture>: String] = [\DefaultsObserveFirstFixture.persisted: "stored_name"]
+    private let _defaultsKeyPathMap: [PartialKeyPath<DefaultsObserveFirstFixture>: String] = [\DefaultsObserveFirstFixture.persisted: "persisted"]
     private var _ignoredKeyPathsForExternalUpdates: [PartialKeyPath<DefaultsObserveFirstFixture>] = []
 
     private nonisolated func shouldSetValue<T>(_ lhs: T, _ rhs: T) -> Bool {
@@ -114,66 +122,60 @@ final class DefaultsObserveFirstFixture {
 
     private var observer: DefaultsObservation?
 
-    /// Manages UserDefaults change observation using NotificationCenter.
-    ///
-    /// It ensures that the observer is properly registered and deregistered when the instance is created and destroyed.
     private final class DefaultsObservation: @unchecked Sendable {
         weak var host: DefaultsObserveFirstFixture?
-        let userDefaults: Foundation.UserDefaults
-        let prefix: String
-        let observableKeysBlacklist: [String]
+        private let prefix: String
         private var notificationObserver: NSObjectProtocol?
 
-        /// Initializes the observation with the specified parameters.
-        /// - Parameters:
-        ///   - host: The host instance to observe
-        ///   - userDefaults: The UserDefaults instance to monitor
-        ///   - prefix: The key prefix for UserDefaults keys
-        ///   - observableKeysBlacklist: Keys to exclude from observation
         init(host: DefaultsObserveFirstFixture, userDefaults: Foundation.UserDefaults, prefix: String, observableKeysBlacklist: [String]) {
             self.host = host
-            self.userDefaults = userDefaults
             self.prefix = prefix
-            self.observableKeysBlacklist = observableKeysBlacklist
-
-            notificationObserver = NotificationCenter.default
-                .addObserver(
-                    forName: UserDefaults.didChangeNotification,
-                    object: userDefaults,
-                    queue: nil,
-                    using: { [weak self] notification in
-                        self?.userDefaultsDidChange(notification)
-                    })
+            let properties: [String] = ["persisted"]
+            let keys = properties.filter {
+                !observableKeysBlacklist.contains($0)
+            }
+            notificationObserver = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: userDefaults,
+                queue: nil
+            ) { [weak self] _ in
+                guard let self else {
+                    return
+                }
+                for key in keys {
+                    self.check(key)
+                }
+            }
         }
 
-        /// Handles UserDefaults changes from external sources.
-        /// - Parameter notification: The notification containing change information
-        @Sendable
-        private func userDefaultsDidChange(_ notification: Foundation.Notification) {
+        func scheduleCheck(_ key: String) {
+            OperationQueue.main.addOperation { [weak self] in
+                guard let self else {
+                    return
+                }
+                MainActor.assumeIsolated {
+                    self.check(key, deferred: true)
+                }
+            }
+        }
+
+        func check(_ property: String, deferred: Bool = false) {
             guard let host else {
                 return
             }
-
-            // Check all monitored keys for changes
-            let monitoredKeys: [String] = [
-                "stored_name"
-            ]
-
-            for key in monitoredKeys {
-                let fullKey = prefix + key
-                if !observableKeysBlacklist.contains(fullKey) {
-                    switch fullKey {
-                    case prefix + "stored_name":
-        let newValue = UserDefaultsWrapper.getValue(fullKey, host._default_value_of_persisted, host._userDefaults)
-        if host.shouldSetValue(newValue, host._persisted) {
-            host._persisted = newValue
-            host._$observationRegistrar.withMutation(of: host, keyPath: \.persisted) {
-            }
-        }
-                    default:
-                        break
+            switch property {
+            case "persisted":
+                let fullKey = prefix + "stored_name"
+                host._persisted.refresh({
+                    UserDefaultsWrapper.getValue(fullKey, host._persisted.comparisonDefault, host._userDefaults)
+                }, differs: host.shouldSetValue, deferred: deferred, deferCheck: {
+                    self.scheduleCheck(property)
+                }) {
+                    host._$observationRegistrar.withMutation(of: host, keyPath: \.persisted) {
                     }
                 }
+            default:
+                break
             }
         }
 
@@ -185,6 +187,12 @@ final class DefaultsObserveFirstFixture {
     }
 
     private func observerStarter(observableKeysBlacklist: [PartialKeyPath<DefaultsObserveFirstFixture>] = []) {
+        guard !_isExternalNotificationDisabled,
+            ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1"
+        else {
+            return
+        }
+        _ignoredKeyPathsForExternalUpdates = observableKeysBlacklist
         let keyList = observableKeysBlacklist.compactMap {
             _defaultsKeyPathMap[$0]
         }
@@ -206,7 +214,6 @@ final class DefaultsObserveFirstFixture {
         if let prefix {
             _prefix = prefix
         }
-        _ignoredKeyPathsForExternalUpdates = ignoredKeyPathsForExternalUpdates
         assert(!_prefix.contains("."), "Prefix '\(_prefix)' should not contain '.' to avoid KVO issues!")
         if !_isExternalNotificationDisabled {
             observerStarter(observableKeysBlacklist: ignoredKeyPathsForExternalUpdates)

@@ -61,7 +61,7 @@ import SwiftSyntaxMacros
 ///             return _username
 ///         } else {
 ///             let key = _prefix + "username"
-///             return NSUbiquitousKeyValueStoreWrapper.getValue(key, _username)
+///             return NSUbiquitousKeyValueStoreWrapper.default.getValue(key, _default_value_of_username.readingDefault(differs: shouldSetValue))
 ///         }
 ///     }
 ///     set {
@@ -73,9 +73,9 @@ import SwiftSyntaxMacros
 ///             }
 ///         } else {
 ///             let key = _prefix + "username"
-///             let currentValue = NSUbiquitousKeyValueStoreWrapper.getValue(key, _username)
+///             let currentValue = NSUbiquitousKeyValueStoreWrapper.default.getValue(key, _default_value_of_username.comparisonDefault)
 ///             guard shouldSetValue(newValue, currentValue) else { return }
-///             NSUbiquitousKeyValueStoreWrapper.setValue(key, newValue)
+///             NSUbiquitousKeyValueStoreWrapper.default.setValue(key, newValue)
 ///             if _syncImmediately {
 ///                 _ = NSUbiquitousKeyValueStore.default.synchronize()
 ///             }
@@ -86,6 +86,7 @@ import SwiftSyntaxMacros
 ///     }
 /// }
 /// private var _username: String = "default"
+/// private let _default_value_of_username = _DefaultsObservation<String>("default")
 /// ```
 ///
 /// ## Development Mode
@@ -203,7 +204,7 @@ extension CloudBackedMacro: AccessorMacro {
                     return _\(raw: identifier)
                 } else {
                     let key = _prefix + "\(raw: keyString)"
-                    return NSUbiquitousKeyValueStoreWrapper.default.getValue(key, \(raw: defaultValuePrefixed)\(raw: identifier))
+                    return NSUbiquitousKeyValueStoreWrapper.default.getValue(key, \(raw: defaultValuePrefixed)\(identifier.trimmed).readingDefault(differs: shouldSetValue))
                 }
             }
             """
@@ -226,8 +227,9 @@ extension CloudBackedMacro: AccessorMacro {
                     } else {
                         let key = _prefix + "\(raw: keyString)"
                         let store = NSUbiquitousKeyValueStoreWrapper.default
-                        let currentValue = store.getValue(key, _\(raw: identifier))
-                        guard shouldSetValue(newValue, currentValue) else { return }
+                        let currentValue = store.getValue(key, \(raw: defaultValuePrefixed)\(identifier.trimmed).comparisonDefault)
+                        guard shouldSetValue(newValue, currentValue) ||
+                            \(raw: defaultValuePrefixed)\(identifier.trimmed).requiresExplicitWrite(currentValue) else { return }
                         store.setValue(key, newValue)
                         if _syncImmediately {
                             _ = store.synchronize()
@@ -253,8 +255,9 @@ extension CloudBackedMacro: AccessorMacro {
                     } else {
                         let key = _prefix + "\(raw: keyString)"
                         let store = NSUbiquitousKeyValueStoreWrapper.default
-                        let currentValue = store.getValue(key, _\(raw: identifier))
-                        guard shouldSetValue(newValue, currentValue) else { return }
+                        let currentValue = store.getValue(key, \(raw: defaultValuePrefixed)\(identifier.trimmed).comparisonDefault)
+                        guard shouldSetValue(newValue, currentValue) ||
+                            \(raw: defaultValuePrefixed)\(identifier.trimmed).requiresExplicitWrite(currentValue) else { return }
                         store.setValue(key, newValue)
                         if _syncImmediately {
                             _ = store.synchronize()
@@ -287,6 +290,7 @@ extension CloudBackedMacro: PeerMacro {
     /// For a property `var username: String = "default"`, this generates:
     /// ```swift
     /// private var _username: String = "default"
+    /// private let _default_value_of_username = _DefaultsObservation<String>("default")
     /// ```
     ///
     /// ## Purpose
@@ -317,6 +321,9 @@ extension CloudBackedMacro: PeerMacro {
             return []
         }
 
-        return makeBackedStorageDecls(property: property, binding: binding, identifier: identifier)
+        return [
+            DeclSyntax(property.privatePrefixedWithoutAccessors("_")),
+            makeComparisonStorage(binding: binding, identifier: identifier, prefix: defaultValuePrefixed),
+        ]
     }
 }

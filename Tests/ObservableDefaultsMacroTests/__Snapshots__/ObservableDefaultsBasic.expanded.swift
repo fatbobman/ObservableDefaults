@@ -3,64 +3,80 @@ final class DefaultsBasicFixture {
         get {
             access(keyPath: \.name)
             let key = _prefix + "name"
-            return UserDefaultsWrapper.getValue(key, _default_value_of_name, _userDefaults)
+            guard !_isExternalNotificationDisabled,
+                let property = _defaultsKeyPathMap[\.name],
+                !_ignoredKeyPathsForExternalUpdates.contains(\.name)
+            else {
+                return UserDefaultsWrapper.getValue(key, _name.readingDefault(differs: shouldSetValue), _userDefaults)
+            }
+            return _name.read({
+                UserDefaultsWrapper.getValue(key, _name.readingDefault(differs: shouldSetValue), _userDefaults)
+            }, recheck: { deferred in
+                if deferred {
+                    observer?.scheduleCheck(property)
+                } else {
+                    observer?.check(property)
+                }
+            }, differs: shouldSetValue)
         }
         set {
             let key = _prefix + "name"
-            let currentValue = UserDefaultsWrapper.getValue(key, _name, _userDefaults)
-            // Only set the value if it has changed, reduce the view re-evaluation
-            guard shouldSetValue(newValue, currentValue) else {
+            let currentValue = UserDefaultsWrapper.getValue(key, _name.comparisonDefault, _userDefaults)
+            guard shouldSetValue(newValue, currentValue) ||
+                _name.requiresExplicitWrite(currentValue) else {
                 return
             }
-            if _isExternalNotificationDisabled ||
-            _ignoredKeyPathsForExternalUpdates.contains(\.name) ||
-            ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" {
+            if observer == nil || _defaultsKeyPathMap[\.name] == nil ||
+                _ignoredKeyPathsForExternalUpdates.contains(\.name) {
                 withMutation(keyPath: \.name) {
                     UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                     _name = newValue
                 }
             } else {
                 UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                _name = newValue
             }
         }
     }
 
-    private  var _name: String = "fat"
-
-    // initial value storage, never change after initialization
-    private let _default_value_of_name: String  = "fat"
+    private let _name = _DefaultsObservation<String>("fat")
     var age: Int {
         get {
             access(keyPath: \.age)
             let key = _prefix + "age"
-            return UserDefaultsWrapper.getValue(key, _default_value_of_age, _userDefaults)
+            guard !_isExternalNotificationDisabled,
+                let property = _defaultsKeyPathMap[\.age],
+                !_ignoredKeyPathsForExternalUpdates.contains(\.age)
+            else {
+                return UserDefaultsWrapper.getValue(key, _age.readingDefault(differs: shouldSetValue), _userDefaults)
+            }
+            return _age.read({
+                UserDefaultsWrapper.getValue(key, _age.readingDefault(differs: shouldSetValue), _userDefaults)
+            }, recheck: { deferred in
+                if deferred {
+                    observer?.scheduleCheck(property)
+                } else {
+                    observer?.check(property)
+                }
+            }, differs: shouldSetValue)
         }
         set {
             let key = _prefix + "age"
-            let currentValue = UserDefaultsWrapper.getValue(key, _age, _userDefaults)
-            // Only set the value if it has changed, reduce the view re-evaluation
-            guard shouldSetValue(newValue, currentValue) else {
+            let currentValue = UserDefaultsWrapper.getValue(key, _age.comparisonDefault, _userDefaults)
+            guard shouldSetValue(newValue, currentValue) ||
+                _age.requiresExplicitWrite(currentValue) else {
                 return
             }
-            if _isExternalNotificationDisabled ||
-            _ignoredKeyPathsForExternalUpdates.contains(\.age) ||
-            ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" {
+            if observer == nil || _defaultsKeyPathMap[\.age] == nil ||
+                _ignoredKeyPathsForExternalUpdates.contains(\.age) {
                 withMutation(keyPath: \.age) {
                     UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                     _age = newValue
                 }
             } else {
                 UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                _age = newValue
             }
         }
     }
 
-    private  var _age: Int = 20
-
-    // initial value storage, never change after initialization
-    private let _default_value_of_age: Int  = 20
+    private let _age = _DefaultsObservation<Int>(20)
 
     internal let _$observationRegistrar = Observation.ObservationRegistrar()
 
@@ -115,69 +131,56 @@ final class DefaultsBasicFixture {
 
     private var observer: DefaultsObservation?
 
-    /// Manages UserDefaults change observation using NotificationCenter.
-    ///
-    /// It ensures that the observer is properly registered and deregistered when the instance is created and destroyed.
     private final class DefaultsObservation: @unchecked Sendable {
         weak var host: DefaultsBasicFixture?
-        let userDefaults: Foundation.UserDefaults
-        let prefix: String
-        let observableKeysBlacklist: [String]
+        private let prefix: String
         private var notificationObserver: NSObjectProtocol?
 
-        /// Initializes the observation with the specified parameters.
-        /// - Parameters:
-        ///   - host: The host instance to observe
-        ///   - userDefaults: The UserDefaults instance to monitor
-        ///   - prefix: The key prefix for UserDefaults keys
-        ///   - observableKeysBlacklist: Keys to exclude from observation
         init(host: DefaultsBasicFixture, userDefaults: Foundation.UserDefaults, prefix: String, observableKeysBlacklist: [String]) {
             self.host = host
-            self.userDefaults = userDefaults
             self.prefix = prefix
-            self.observableKeysBlacklist = observableKeysBlacklist
-
-            notificationObserver = NotificationCenter.default
-                .addObserver(
-                    forName: UserDefaults.didChangeNotification,
-                    object: userDefaults,
-                    queue: nil,
-                    using: { [weak self] notification in
-                        self?.userDefaultsDidChange(notification)
-                    })
+            let properties: [String] = ["name", "age"]
+            let keys = properties.filter { !observableKeysBlacklist.contains($0) }
+            notificationObserver = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: userDefaults,
+                queue: nil
+            ) { [weak self] _ in
+                guard let self else { return }
+                for key in keys { self.check(key) }
+            }
         }
 
-        /// Handles UserDefaults changes from external sources.
-        /// - Parameter notification: The notification containing change information
-        @Sendable
-        private func userDefaultsDidChange(_ notification: Foundation.Notification) {
+        func scheduleCheck(_ key: String) {
+            OperationQueue.main.addOperation { [weak self] in
+                guard let self else { return }
+                MainActor.assumeIsolated { self.check(key, deferred: true) }
+            }
+        }
+
+        func check(_ property: String, deferred: Bool = false) {
             guard let host else { return }
-
-            // Check all monitored keys for changes
-            let monitoredKeys: [String] = [
-                "name", "age"
-            ]
-
-            for key in monitoredKeys {
-                let fullKey = prefix + key
-                if !observableKeysBlacklist.contains(fullKey) {
-                    switch fullKey {
-                    case prefix + "name":
-        let newValue = UserDefaultsWrapper.getValue(fullKey, host._default_value_of_name, host._userDefaults)
-        if host.shouldSetValue(newValue, host._name) {
-            host._name = newValue
-            host._$observationRegistrar.withMutation(of: host, keyPath: \.name) {}
-        }
-                    case prefix + "age":
-                        let newValue = UserDefaultsWrapper.getValue(fullKey, host._default_value_of_age, host._userDefaults)
-                        if host.shouldSetValue(newValue, host._age) {
-                            host._age = newValue
-                            host._$observationRegistrar.withMutation(of: host, keyPath: \.age) {}
-                        }
-                    default:
-                        break
-                    }
+            switch property {
+            case "name":
+                let fullKey = prefix + "name"
+                host._name.refresh({
+                    UserDefaultsWrapper.getValue(fullKey, host._name.comparisonDefault, host._userDefaults)
+                }, differs: host.shouldSetValue, deferred: deferred, deferCheck: {
+                    self.scheduleCheck(property)
+                }) {
+                    host._$observationRegistrar.withMutation(of: host, keyPath: \.name) {}
                 }
+            case "age":
+                let fullKey = prefix + "age"
+                host._age.refresh({
+                    UserDefaultsWrapper.getValue(fullKey, host._age.comparisonDefault, host._userDefaults)
+                }, differs: host.shouldSetValue, deferred: deferred, deferCheck: {
+                    self.scheduleCheck(property)
+                }) {
+                    host._$observationRegistrar.withMutation(of: host, keyPath: \.age) {}
+                }
+            default:
+                break
             }
         }
 
@@ -189,6 +192,12 @@ final class DefaultsBasicFixture {
     }
 
     private func observerStarter(observableKeysBlacklist: [PartialKeyPath<DefaultsBasicFixture>] = []) {
+        guard !_isExternalNotificationDisabled,
+            ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1"
+        else {
+            return
+        }
+        _ignoredKeyPathsForExternalUpdates = observableKeysBlacklist
         let keyList = observableKeysBlacklist.compactMap {
             _defaultsKeyPathMap[$0]
         }
@@ -210,7 +219,6 @@ final class DefaultsBasicFixture {
         if let prefix {
             _prefix = prefix
         }
-        _ignoredKeyPathsForExternalUpdates = ignoredKeyPathsForExternalUpdates
         assert(!_prefix.contains("."), "Prefix '\(_prefix)' should not contain '.' to avoid KVO issues!")
         if !_isExternalNotificationDisabled {
             observerStarter(observableKeysBlacklist: ignoredKeyPathsForExternalUpdates)

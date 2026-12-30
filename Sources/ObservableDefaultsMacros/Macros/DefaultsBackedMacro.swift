@@ -67,7 +67,7 @@ extension DefaultsBackedMacro: AccessorMacro {
     ) throws -> [AccessorDeclSyntax] {
         guard let property = declaration.as(VariableDeclSyntax.self),
             let binding = property.bindings.first,
-            let identifier = binding.pattern.as(IdentifierPatternSyntax.self)
+            let identifier = binding.pattern.as(IdentifierPatternSyntax.self)?.trimmed
         else { return [] }
 
         // Check if the containing class has @MainActor attribute
@@ -103,67 +103,53 @@ extension DefaultsBackedMacro: AccessorMacro {
                     attributeName: attributeName))
         }
 
-        // Generate getter that retrieves value from UserDefaults
         let getAccessor: AccessorDeclSyntax =
             """
             get {
                 access(keyPath: \\.\(identifier))
                 let key = _prefix + "\(raw: keyString)"
-                return UserDefaultsWrapper.getValue(key, \(raw: defaultValuePrefixed)\(raw: identifier), _userDefaults)
+                guard !_isExternalNotificationDisabled,
+                    let property = _defaultsKeyPathMap[\\.\(identifier)],
+                    !_ignoredKeyPathsForExternalUpdates.contains(\\.\(identifier))
+                else {
+                    return UserDefaultsWrapper.getValue(key, _\(identifier).readingDefault(differs: shouldSetValue), _userDefaults)
+                }
+                return _\(identifier).read({
+                    UserDefaultsWrapper.getValue(key, _\(identifier).readingDefault(differs: shouldSetValue), _userDefaults)
+                }, recheck: { deferred in
+                    if deferred {
+                        observer?.scheduleCheck(property)
+                    } else {
+                        observer?.check(property)
+                    }
+                }, differs: shouldSetValue)
             }
             """
 
-        // Generate setter that stores value to UserDefaults with proper observation handling
-        let setAccessor: AccessorDeclSyntax
-        if hasMainActor {
-            setAccessor =
-                """
-                set {
-                    let key = _prefix + "\(raw: keyString)"
-                    let currentValue = UserDefaultsWrapper.getValue(key, _\(identifier), _userDefaults)
-                    // Only set the value if it has changed, reduce the view re-evaluation
-                    guard shouldSetValue(newValue, currentValue) else {
-                        return
-                    }
-                    if _isExternalNotificationDisabled ||
-                    _ignoredKeyPathsForExternalUpdates.contains(\\.\(identifier)) ||
-                    ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" {
-                        MainActor.assumeIsolated {
-                            withMutation(keyPath: \\.\(identifier)) {
-                                UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                                 _\(raw: identifier) = newValue
-                            }
-                        }
-                    } else {
-                        UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                        _\(raw: identifier) = newValue
-                    }
+        let directWrite = """
+            withMutation(keyPath: \\.\(identifier)) {
+                UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
+            }
+            """
+        let write =
+            hasMainActor
+            ? "MainActor.assumeIsolated {\n    \(directWrite.replacingOccurrences(of: "\n", with: "\n    "))\n}"
+            : directWrite
+        let setAccessor: AccessorDeclSyntax =
+            """
+            set {
+                let key = _prefix + "\(raw: keyString)"
+                let currentValue = UserDefaultsWrapper.getValue(key, _\(identifier).comparisonDefault, _userDefaults)
+                guard shouldSetValue(newValue, currentValue) ||
+                    _\(identifier).requiresExplicitWrite(currentValue) else { return }
+                if observer == nil || _defaultsKeyPathMap[\\.\(identifier)] == nil ||
+                    _ignoredKeyPathsForExternalUpdates.contains(\\.\(identifier)) {
+                    \(raw: write.replacingOccurrences(of: "\n", with: "\n        "))
+                } else {
+                    UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
                 }
-                """
-        } else {
-            setAccessor =
-                """
-                set {
-                    let key = _prefix + "\(raw: keyString)"
-                    let currentValue = UserDefaultsWrapper.getValue(key, _\(identifier), _userDefaults)
-                    // Only set the value if it has changed, reduce the view re-evaluation
-                    guard shouldSetValue(newValue, currentValue) else {
-                        return
-                    }
-                    if _isExternalNotificationDisabled ||
-                    _ignoredKeyPathsForExternalUpdates.contains(\\.\(identifier)) ||
-                    ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" {
-                        withMutation(keyPath: \\.\(identifier)) {
-                            UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                             _\(raw: identifier) = newValue
-                        }
-                    } else {
-                        UserDefaultsWrapper.setValue(key, newValue, _userDefaults)
-                        _\(raw: identifier) = newValue
-                    }
-                }
-                """
-        }
+            }
+            """
 
         return [
             getAccessor,
@@ -173,26 +159,7 @@ extension DefaultsBackedMacro: AccessorMacro {
 }
 
 extension DefaultsBackedMacro: PeerMacro {
-    /// Generates a private storage property for the default value of properties marked with
-    /// `@DefaultsBacked`.
-    ///
-    /// This creates a private property prefixed with underscore (e.g., `_name` for property `name`)
-    /// that stores the default value used by the UserDefaults integration.
-    ///
-    /// Example:
-    /// ```swift
-    /// // Original property:
-    /// var name: String = "Fatbobman"
-    ///
-    /// // Generated storage property:
-    /// private var _name: String = "Fatbobman"
-    /// ```
-    ///
-    /// - Parameters:
-    ///   - declaration: The property declaration to generate storage for
-    ///   - context: The macro expansion context (unused in this implementation)
-    /// - Returns: An array containing the private storage property declaration
-    /// - Throws: No errors are thrown in this implementation
+    /// Capture the declaration default once, independently of the lazy comparison sample.
     public static func expansion(
         of _: SwiftSyntax.AttributeSyntax,
         providingPeersOf declaration: some DeclSyntaxProtocol,
@@ -200,12 +167,12 @@ extension DefaultsBackedMacro: PeerMacro {
     ) throws -> [DeclSyntax] {
         guard let property = declaration.as(VariableDeclSyntax.self),
             let binding = property.bindings.first,
-            let identifier = binding.pattern.as(IdentifierPatternSyntax.self),
+            let identifier = binding.pattern.as(IdentifierPatternSyntax.self)?.trimmed,
             property.isPersistent
         else {
             return []
         }
 
-        return makeBackedStorageDecls(property: property, binding: binding, identifier: identifier)
+        return [makeComparisonStorage(binding: binding, identifier: identifier, prefix: "_")]
     }
 }

@@ -1,6 +1,9 @@
+import Foundation
 import SwiftSyntax
 import SwiftSyntaxBuilder
 
+// Distinct properties may alias a storage key. Filter and route by property
+// identity, resolving the storage key only when loading the effective value.
 func makeDefaultsKeyPathMapSyntax(
     className: IdentifierPatternSyntax,
     metas: [PersistedPropertyMeta]
@@ -10,7 +13,7 @@ func makeDefaultsKeyPathMapSyntax(
         ? "[:]"
         : "["
             + metas
-            .map { "\\\(className).\($0.propertyID): \"\($0.storageKey)\"" }
+            .map { "\\\(className).\($0.propertyID): \"\($0.propertyID)\"" }
             .joined(separator: ", ") + "]"
 
     return
@@ -22,37 +25,31 @@ func makeDefaultsKeyPathMapSyntax(
 }
 
 func makeMonitoredKeysArrayLiteral(_ metas: [PersistedPropertyMeta]) -> String {
-    metas.map { "\"\($0.storageKey)\"" }.joined(separator: ", ")
+    metas.map { "\"\($0.propertyID)\"" }.joined(separator: ", ")
 }
 
 func makeDefaultsObservationCaseCode(
     metas: [PersistedPropertyMeta],
     hasMainActor: Bool
 ) -> String {
-    metas.enumerated().map { index, meta in
-        let caseIndent = index == 0 ? "" : "                "
-        if hasMainActor {
-            return """
-                \(caseIndent)case prefix + "\(meta.storageKey)":
-                \(caseIndent)    MainActor.assumeIsolated {
-                \(caseIndent)        let newValue = UserDefaultsWrapper.getValue(fullKey, host._default_value_of_\(meta.propertyID), host._userDefaults)
-                \(caseIndent)        if host.shouldSetValue(newValue, host._\(meta.propertyID)) {
-                \(caseIndent)            host._\(meta.propertyID) = newValue
-                \(caseIndent)            host._$observationRegistrar.withMutation(of: host, keyPath: \\.\(meta.propertyID)) {}
-                \(caseIndent)        }
-                \(caseIndent)    }
-                """
-        } else {
-            return """
-                \(caseIndent)case prefix + "\(meta.storageKey)":
-                \(caseIndent)    let newValue = UserDefaultsWrapper.getValue(fullKey, host._default_value_of_\(meta.propertyID), host._userDefaults)
-                \(caseIndent)    if host.shouldSetValue(newValue, host._\(meta.propertyID)) {
-                \(caseIndent)        host._\(meta.propertyID) = newValue
-                \(caseIndent)        host._$observationRegistrar.withMutation(of: host, keyPath: \\.\(meta.propertyID)) {}
-                \(caseIndent)    }
-                """
-        }
-    }.joined(separator: "\n")
+    let indent = String(repeating: " ", count: 8)
+    return metas.map { meta in
+        let id = meta.propertyID
+        let refresh = """
+            host._\(id).refresh({
+                UserDefaultsWrapper.getValue(fullKey, host._\(id).comparisonDefault, host._userDefaults)
+            }, differs: host.shouldSetValue, deferred: deferred, deferCheck: {
+                self.scheduleCheck(property)
+            }) {
+                host._$observationRegistrar.withMutation(of: host, keyPath: \\.\(id)) {}
+            }
+            """
+        let body =
+            hasMainActor
+            ? "MainActor.assumeIsolated {\n    \(refresh.replacingOccurrences(of: "\n", with: "\n    "))\n}"
+            : refresh
+        return "case \"\(id)\":\n    let fullKey = prefix + \"\(meta.storageKey)\"\n    \(body.replacingOccurrences(of: "\n", with: "\n    "))"
+    }.joined(separator: "\n").replacingOccurrences(of: "\n", with: "\n" + indent)
 }
 
 func makeCloudObservationCaseCode(

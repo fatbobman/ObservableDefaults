@@ -7,6 +7,7 @@
 // Copyright © 2025 Fatbobman. All rights reserved.
 
 import Foundation
+import Observation
 @testable import ObservableDefaults
 import Testing
 
@@ -508,4 +509,59 @@ struct ObservableCloudTests {
             #expect(model.name == "ExternalMainActorName", "name should be updated from external change")
         }
     #endif
+#endif
+
+#if swift(>=6.1)
+    extension ObservableCloudTests {
+        @Test("Cloud assignments use the effective value before and after removal", .testMode)
+        func cloudSavedValueReset() async {
+            userDefaults.set("Saved", forKey: "name")
+            let model = MockModelCloud(developmentMode: false)
+            #expect(model.name == "Saved")
+            await confirmation { changed in
+                withObservationTracking {
+                    _ = model.name
+                } onChange: {
+                    changed()
+                }
+                model.name = "Test"
+            }
+            #expect(userDefaults.string(forKey: "name") == "Test")
+
+            model.name = "Saved"
+            userDefaults.removeObject(forKey: "name")
+            #expect(model.name == "Test")
+            await confirmation { changed in
+                withObservationTracking {
+                    _ = model.name
+                } onChange: {
+                    changed()
+                }
+                model.name = "Saved"
+            }
+            #expect(userDefaults.string(forKey: "name") == "Saved")
+        }
+
+        @Test("A removed cloud key can be restored to its previous value", .testMode)
+        func cloudKeyRestoration() async {
+            let model = MockModelCloudMainActor(prefix: "test_")
+            let key = "test_main-actor-custom-key"
+            model.customKey = "Saved"
+            #expect(userDefaults.string(forKey: key) == "Saved")
+            userDefaults.removeObject(forKey: key)
+            NotificationCenter.default.post(
+                name: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+                object: nil, userInfo: [NSUbiquitousKeyValueStoreChangedKeysKey: [key]])
+            #expect(model.customKey == "CustomValue")
+            await confirmation { changed in
+                withObservationTracking {
+                    _ = model.customKey
+                } onChange: {
+                    changed()
+                }
+                model.customKey = "Saved"
+            }
+            #expect(userDefaults.string(forKey: key) == "Saved")
+        }
+    }
 #endif

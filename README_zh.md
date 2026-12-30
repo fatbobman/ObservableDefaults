@@ -55,7 +55,7 @@ settings.launchCount += 1
 ## 文档
 
 - 想配置本地与云端宏、自定义键、存储类型或观察优先模式？请阅读[使用指南](Docs/Usage_zh.md)。
-- 想了解默认值、预览、CI、Actor 隔离、App Group 或云端约束？请阅读[行为与集成说明](Docs/Behavior_zh.md)。
+- 想了解默认值、变化通知、预览、CI、Actor 隔离、App Group 或云端约束？请阅读[行为与集成说明](Docs/Behavior_zh.md)。
 
 ## 许可证
 

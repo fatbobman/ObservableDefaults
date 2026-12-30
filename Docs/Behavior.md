@@ -79,7 +79,21 @@ Fallback order depends on the backing store:
   1. Persisted cloud value
   2. Declaration-time model default captured by ObservableDefaults
 
-This means `removeObject(forKey:)` does not always revert to the declaration default for `UserDefaults`. If the key has a registered default, that registered default is used first.
+Both macros compare assignments against the value a read would return, including after a key is removed. For example, if the default is `true` and the saved value is `false`, assigning `true` changes the observed value.
+
+Starting external observation does not read persisted values. `@ObservableDefaults` establishes a comparison value the first time you read each monitored property. Subsequent reads still use the store. A notification only reloads properties that have been read.
+
+For custom equatable types, the first read may reconstruct a comparison sample from the raw or encoded value. This sample stays separate from the value returned to the caller. If you mutate a reference from a missing key, a subsequent read may evaluate the initializer again to restore a matching default. Only fields represented by the storage format and equality can be checked. Prefer side-effect-free defaults and assign fresh values when using reference types, especially if a value cannot be reconstructed faithfully.
+
+Keep custom equality, raw value conversions and codecs free of side effects. When equality repeatedly reads the same property, deeply nested reads are checked by representation. If a representation is unavailable, observers are conservatively invalidated. A transient write reverted during encoding or raw value conversion may go undetected.
+
+If notifications keep arriving during a read, the model limits synchronous retries and schedules a follow-up on the main queue. If even that check cannot settle, the model conservatively invalidates observers.
+
+If a class only compares by identity and its key is missing, assigning the declaration object back explicitly writes it. Its contents may have changed in place.
+
+Properties in `ignoredKeyPathsForExternalUpdates` still report local assignments, even with a key prefix.
+
+For `UserDefaults`, `removeObject(forKey:)` does not always revert to the declaration default. If the key has a registered default, that registered default is used first.
 
 ```swift
 @ObservableDefaults(autoInit: false) // @ObservableCloud(autoInit: false) is the same

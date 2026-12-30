@@ -28,7 +28,13 @@ struct MacroStructureTests {
         let result = try MacroTestSupport.expandFixture(named: "ObservableDefaultsObserveFirst")
 
         #expect(result.diagnostics.isEmpty)
-        #expect(result.expandedSource.contains(#"\DefaultsObserveFirstFixture.persisted: "stored_name""#))
+        let source = result.expandedSource.filter { !$0.isWhitespace }
+        #expect(source.contains("_persisted.read("))
+        #expect(source.contains("host._persisted.refresh("))
+        #expect(!source.contains("host._transient.refresh("))
+        #expect(!source.contains("getValue(_prefix+"))
+        #expect(source.contains(#"letfullKey=prefix+"stored_name""#))
+        #expect(result.expandedSource.contains(#"\DefaultsObserveFirstFixture.persisted: "persisted""#))
         #expect(!result.expandedSource.contains(#"\DefaultsObserveFirstFixture.transient:"#))
         #expect(!result.expandedSource.contains(#"\DefaultsObserveFirstFixture.derived:"#))
     }
@@ -55,6 +61,7 @@ struct MacroStructureTests {
         let result = try MacroTestSupport.expandFixture(named: "ObservableDefaultsDefaultIsolationMainActor")
 
         #expect(result.diagnostics.isEmpty)
+        #expect(result.expandedSource.filter { !$0.isWhitespace }.contains("letcurrentValue=UserDefaultsWrapper.getValue(key,_name.comparisonDefault,_userDefaults)"))
         #expect(result.expandedSource.contains("MainActor.assumeIsolated"))
         #expect(result.expandedSource.contains("@MainActor"))
         #expect(result.expandedSource.contains("deinit {"))
@@ -65,6 +72,7 @@ struct MacroStructureTests {
         let result = try MacroTestSupport.expandFixture(named: "ObservableCloudDefaultIsolationMainActor")
 
         #expect(result.diagnostics.isEmpty)
+        #expect(result.expandedSource.filter { !$0.isWhitespace }.contains("letcurrentValue=store.getValue(key,_default_value_of_theme.comparisonDefault)"))
         #expect(result.expandedSource.contains("MainActor.assumeIsolated"))
         #expect(result.expandedSource.contains("@MainActor"))
         #expect(result.expandedSource.contains("deinit {"))

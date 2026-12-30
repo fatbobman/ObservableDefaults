@@ -2,7 +2,7 @@ import SwiftSyntax
 import SwiftSyntaxBuilder
 
 // Defaults observation needs both the generated observer class and the starter that
-// translates ignored key paths into storage keys, so the helper returns both members.
+// translates ignored key paths into property names, so the helper returns both members.
 func makeDefaultsObserverMembers(
     className: IdentifierPatternSyntax,
     caseCode: String,
@@ -12,159 +12,61 @@ func makeDefaultsObserverMembers(
     defaultIsolationIsMainActor: Bool,
     metas: [PersistedPropertyMeta]
 ) -> [DeclSyntax] {
+    let deliver =
+        hasMainActor
+        ? "MainActor.assumeIsolated { for key in keys { self.check(key) } }"
+        : "for key in keys { self.check(key) }"
     let observerSyntax: DeclSyntax =
         if metas.isEmpty {
             """
             private var observer: DefaultsObservation?
 
-            /// Manages UserDefaults change observation using NotificationCenter.
-            ///
-            /// It ensures that the observer is properly registered and deregistered when the instance is created and destroyed.
-            private final class DefaultsObservation: @unchecked Sendable {
-                weak var host: \(className)?
-                let userDefaults: Foundation.UserDefaults
-                let prefix: String
-                let observableKeysBlacklist: [String]
-
-                /// Initializes the observation with the specified parameters.
-                /// - Parameters:
-                ///   - host: The host instance to observe
-                ///   - userDefaults: The UserDefaults instance to monitor
-                ///   - prefix: The key prefix for UserDefaults keys
-                ///   - observableKeysBlacklist: Keys to exclude from observation
-                init(host: \(className), userDefaults: Foundation.UserDefaults, prefix: String, observableKeysBlacklist: [String]) {
-                    self.host = host
-                    self.userDefaults = userDefaults
-                    self.prefix = prefix
-                    self.observableKeysBlacklist = observableKeysBlacklist
-                    // No properties to observe, so no need to register for notifications
-                }
-
-                deinit {
-                    // No observer to remove
-                }
-            }
-            """
-        } else if hasMainActor {
-            """
-            private var observer: DefaultsObservation?
-
-            /// Manages UserDefaults change observation using NotificationCenter.
-            ///
-            /// It ensures that the observer is properly registered and deregistered when the instance is created and destroyed.
-            private final class DefaultsObservation: @unchecked Sendable {
-                weak var host: \(className)?
-                let userDefaults: Foundation.UserDefaults
-                let prefix: String
-                let observableKeysBlacklist: [String]
-                private var notificationObserver: NSObjectProtocol?
-
-                /// Initializes the observation with the specified parameters.
-                /// - Parameters:
-                ///   - host: The host instance to observe
-                ///   - userDefaults: The UserDefaults instance to monitor
-                ///   - prefix: The key prefix for UserDefaults keys
-                ///   - observableKeysBlacklist: Keys to exclude from observation
-                init(host: \(className), userDefaults: Foundation.UserDefaults, prefix: String, observableKeysBlacklist: [String]) {
-                    self.host = host
-                    self.userDefaults = userDefaults
-                    self.prefix = prefix
-                    self.observableKeysBlacklist = observableKeysBlacklist
-
-                    notificationObserver = NotificationCenter.default
-                        .addObserver(
-                            forName: UserDefaults.didChangeNotification,
-                            object: \(raw: limitToInstance ? "userDefaults" : "nil"),
-                            queue: .main
-                        ) { [weak host, prefix, observableKeysBlacklist] notification in
-                            guard let host else { return }
-                            
-                            // Check all monitored keys for changes
-                            let monitoredKeys: [String] = [
-                                \(raw: monitoredKeysLiteral)
-                            ]
-
-                            for key in monitoredKeys {
-                                let fullKey = prefix + key
-                                if !observableKeysBlacklist.contains(fullKey) {
-                                    switch fullKey {
-                                    \(raw: caseCode)
-                                    default:
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                }
-
-                \(raw: defaultIsolationIsMainActor ? "@MainActor" : "")
-                deinit {
-                    if let observer = notificationObserver {
-                        NotificationCenter.default.removeObserver(observer)
-                    }
-                }
+            private final class DefaultsObservation {
+                func check(_ property: String) {}
+                func scheduleCheck(_ property: String) {}
             }
             """
         } else {
             """
             private var observer: DefaultsObservation?
 
-            /// Manages UserDefaults change observation using NotificationCenter.
-            ///
-            /// It ensures that the observer is properly registered and deregistered when the instance is created and destroyed.
             private final class DefaultsObservation: @unchecked Sendable {
                 weak var host: \(className)?
-                let userDefaults: Foundation.UserDefaults
-                let prefix: String
-                let observableKeysBlacklist: [String]
+                private let prefix: String
                 private var notificationObserver: NSObjectProtocol?
 
-                /// Initializes the observation with the specified parameters.
-                /// - Parameters:
-                ///   - host: The host instance to observe
-                ///   - userDefaults: The UserDefaults instance to monitor
-                ///   - prefix: The key prefix for UserDefaults keys
-                ///   - observableKeysBlacklist: Keys to exclude from observation
                 init(host: \(className), userDefaults: Foundation.UserDefaults, prefix: String, observableKeysBlacklist: [String]) {
                     self.host = host
-                    self.userDefaults = userDefaults
                     self.prefix = prefix
-                    self.observableKeysBlacklist = observableKeysBlacklist
-
-                    notificationObserver = NotificationCenter.default
-                        .addObserver(
-                            forName: UserDefaults.didChangeNotification,
-                            object: \(raw: limitToInstance ? "userDefaults" : "nil"),
-                            queue: nil,
-                            using: { [weak self] notification in
-                                self?.userDefaultsDidChange(notification)
-                            })
-                }
-
-                /// Handles UserDefaults changes from external sources.
-                /// - Parameter notification: The notification containing change information
-                @Sendable
-                private func userDefaultsDidChange(_ notification: Foundation.Notification) {
-                    guard let host else { return }
-
-                    // Check all monitored keys for changes
-                    let monitoredKeys: [String] = [
-                        \(raw: monitoredKeysLiteral)
-                    ]
-
-                    for key in monitoredKeys {
-                        let fullKey = prefix + key
-                        if !observableKeysBlacklist.contains(fullKey) {
-                            switch fullKey {
-                            \(raw: caseCode)
-                            default:
-                                break
-                            }
-                        }
+                    let properties: [String] = [\(raw: monitoredKeysLiteral)]
+                    let keys = properties.filter { !observableKeysBlacklist.contains($0) }
+                    notificationObserver = NotificationCenter.default.addObserver(
+                        forName: UserDefaults.didChangeNotification,
+                        object: \(raw: limitToInstance ? "userDefaults" : "nil"),
+                        queue: \(raw: hasMainActor ? ".main" : "nil")
+                    ) { [weak self] _ in
+                        guard let self else { return }
+                        \(raw: deliver)
                     }
                 }
 
-                deinit {
+                func scheduleCheck(_ key: String) {
+                    OperationQueue.main.addOperation { [weak self] in
+                        guard let self else { return }
+                        MainActor.assumeIsolated { self.check(key, deferred: true) }
+                    }
+                }
+
+                func check(_ property: String, deferred: Bool = false) {
+                    guard let host else { return }
+                    switch property {
+                    \(raw: caseCode)
+                    default:
+                        break
+                    }
+                }
+
+                \(raw: defaultIsolationIsMainActor ? "@MainActor " : "")deinit {
                     if let observer = notificationObserver {
                         NotificationCenter.default.removeObserver(observer)
                     }
@@ -177,13 +79,16 @@ func makeDefaultsObserverMembers(
         if metas.isEmpty {
             """
             private func observerStarter(observableKeysBlacklist: [PartialKeyPath<\(raw: className)>] = []) {
-                // No properties to observe
-                observer = DefaultsObservation(host: self, userDefaults: _userDefaults, prefix: _prefix, observableKeysBlacklist: [])
+                // No statically mapped properties to observe.
             }
             """
         } else {
             """
             private func observerStarter(observableKeysBlacklist: [PartialKeyPath<\(raw: className)>] = []) {
+                guard !_isExternalNotificationDisabled,
+                    ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1"
+                else { return }
+                _ignoredKeyPathsForExternalUpdates = observableKeysBlacklist
                 let keyList = observableKeysBlacklist.compactMap { _defaultsKeyPathMap[$0] }
                 observer = DefaultsObservation(host: self, userDefaults: _userDefaults, prefix: _prefix, observableKeysBlacklist: keyList)
             }
